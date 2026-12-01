@@ -223,3 +223,186 @@ def fit_with_series_resistance(curves, vth0, beta0, lam0, w_over_l=100.0):
     return (FitResult(vth=vth, beta=beta, lam=lam, kp=beta / w_over_l,
                       rmse=rmse, mape=mape, r2=r2, n_points=int(id_c.size),
                       residual_scale=rs), rs)
+
+
+# ---------------------------------------------------------------------------
+# Step 4: identifiability of (K_P, R_s) - measured, not asserted
+# ---------------------------------------------------------------------------
+def _linear_covariance(sol, n_data: int, n_par: int) -> np.ndarray:
+    """Gauss-Newton covariance of a plain (non-robust) least-squares solution.
+
+    ``least_squares`` with ``loss="linear"`` reports ``cost = 0.5 ||r||^2`` and
+    ``jac = dr/dp``, with ``r`` already divided by the current scale because the
+    residual function does that.  Hence ``cov = s^2 (J^T J)^-1`` with
+    ``s^2 = 2 cost / (n - p)``.
+
+    The robust losses (``soft_l1``) are deliberately *not* used here: they
+    down-weight large residuals, so the Jacobian they report is the robustified
+    one and the covariance derived from it is not the covariance of the
+    estimator.  For an identifiability question the plain estimator is the one
+    that has a covariance worth quoting.
+    """
+    jac = np.asarray(sol.jac, float)
+    dof = max(n_data - n_par, 1)
+    s2 = 2.0 * float(sol.cost) / dof
+    return np.linalg.pinv(jac.T @ jac) * s2
+
+
+def fit_multilength(datasets, w: float, vth0: float, kp0: float, lam0: float,
+                    rs0: float = 10.0, body: bool = True,
+                    gamma: float = 0.0, phi: float = 0.70
+                    ) -> Tuple[FitResult, np.ndarray]:
+    """Joint fit of ``(V_th, K_P, lambda, R_s)`` across several channel lengths.
+
+    ``beta = K_P * W / L`` is not a free parameter per device: it follows from
+    one ``K_P`` and the known geometry, so five devices contribute four
+    parameters rather than twenty.  That is precisely what makes the series
+    resistance identifiable - a single ``K_P`` has to explain all five channel
+    resistances at once, and only one ``R_s`` can account for the offset they
+    share.  Pass a single-element ``datasets`` list to get the single-device
+    fit, where nothing pins ``R_s`` down.
+
+    Parameters
+    ----------
+    datasets
+        ``[(length_m, [(vgs, vds, id), ...]), ...]``
+    w
+        Channel width [m], shared by every device.
+
+    Returns
+    -------
+    ``(FitResult, cov)`` where ``FitResult.kp`` is ``K_P``,
+    ``FitResult.residual_scale`` is ``R_s``, and ``cov`` is the 4x4 covariance
+    in the order ``(V_th, K_P, lambda, R_s)``.
+    """
+    vgs_l, vds_l, id_l, dev_l = [], [], [], []
+    for k, (length, curves) in enumerate(datasets):
+        for vgs, vds, idv in curves:
+            vgs = np.asarray(vgs, float)
+            vds = np.asarray(vds, float)
+            idv = np.asarray(idv, float)
+            if vgs.ndim == 0:
+                vgs = np.full_like(vds, float(vgs))
+            elif vds.ndim == 0:
+                vds = np.full_like(vgs, float(vds))
+            vgs_l.append(vgs)
+            vds_l.append(vds)
+            id_l.append(idv)
+            dev_l.append(np.full(vgs.size, k))
+    vgs_c = np.concatenate(vgs_l)
+    vds_c = np.concatenate(vds_l)
+    id_c = np.concatenate(id_l)
+    dev = np.concatenate(dev_l)
+    lens = np.array([d[0] for d in datasets], float)
+    scale = max(np.percentile(id_c, 95), 1e-12)
+
+    def model(p):
+        vth, kp, lam, rs = p
+        beta = kp * w / lens[dev]
+        return level1_current_rs(vgs_c, vds_c, vth, beta, lam, rs,
+                                 gamma=gamma if body else 0.0, phi=phi)
+
+    def residual(p):
+        return (model(p) - id_c) / scale
+
+    sol = least_squares(residual, x0=[vth0, kp0, lam0, rs0],
+                        bounds=([0.0, 1e-9, 0.0, 0.0], [5.0, 1e-1, 1.0, 500.0]),
+                        loss="linear")
+    vth, kp, lam, rs = (float(x) for x in sol.x)
+    rmse, mape, r2 = _metrics(id_c, model(sol.x))
+    fit = FitResult(vth=vth, beta=kp * w / float(lens.mean()), lam=lam, kp=kp,
+                    rmse=rmse, mape=mape, r2=r2, n_points=int(id_c.size),
+                    residual_scale=rs)
+    return fit, _linear_covariance(sol, id_c.size, 4)
+
+
+def level1_current_rs(vgs, vds, vth: float, beta, lam: float, rs: float,
+                      gamma: float = 0.0, phi: float = 0.70,
+                      iters: int = 30, damping: float = 0.2) -> np.ndarray:
+    """Level-1 drain current of a device with series resistance, solved implicitly.
+
+    Putting ``R_S`` in series with the source does two things, and only the first
+    one is usually modelled:
+
+    * the intrinsic drain-source voltage loses ``I*(R_D+R_S)`` and the gate
+      overdrive loses ``I*R_S``;
+    * the intrinsic source now sits ``I*R_S`` **above the body node**, so
+      ``V_BS = -I*R_S != 0`` and the body effect lowers ``V_th``.
+
+    The second term is small in volts and easy to forget, but it is not small
+    compared to the measurement noise: on a 0.5 um channel of the device used
+    here it is the difference between a 1.22 % and a 0.07 % model error, and any
+    fit that omits it absorbs the shift into ``R_s``.
+
+    ``I`` appears on both sides, so the equation is implicit.  The undamped
+    fixed-point map has a loop gain near -1.5 and therefore oscillates; the
+    damping factor is what makes it contract (0.5 per step here, so 30
+    iterations is far more than enough).
+    """
+    vgs = np.asarray(vgs, float)
+    vds = np.asarray(vds, float)
+    i = np.zeros(np.broadcast(vgs, vds).shape, float)
+    for _ in range(iters):
+        vbs = -i * rs * 0.5
+        vth_i = (vth + gamma * (np.sqrt(np.maximum(phi - vbs, 0.0)) - np.sqrt(phi))
+                 if gamma else vth)
+        vds_eff = np.maximum(vds - i * rs, 0.0)
+        nxt = level1_current(vgs - i * rs * 0.5, vds_eff, vth_i, beta, lam)
+        i = (1.0 - damping) * i + damping * nxt
+    return i
+
+
+def profile_rs(datasets, w: float, rs_grid, vth0: float, kp0: float, lam0: float,
+               body: bool = True, gamma: float = 0.0, phi: float = 0.70) -> dict:
+    """Profile the residual sum of squares over ``R_s``, refitting the rest.
+
+    The 95 % interval for ``R_s`` is the set of values whose profile
+    chi-square sits within 3.841 of the minimum (one parameter of interest,
+    everything else profiled out).
+
+    This is deliberately *not* a covariance-matrix interval.  At a long channel
+    ``R_s`` contributes almost nothing to the curve, so its Jacobian column
+    collapses and a pseudo-inverse reports a **small** variance for a parameter
+    that is in fact unconstrained.  Profiling cannot make that mistake: a flat
+    profile produces a wide interval, which is the truth.
+
+    Returns ``{"rs", "rss", "n_points", "n_par", "vth", "kp", "lam"}``.
+    """
+    vgs_l, vds_l, id_l, dev_l = [], [], [], []
+    for k, (length, curves) in enumerate(datasets):
+        for vgs, vds, idv in curves:
+            vgs = np.asarray(vgs, float)
+            vds = np.asarray(vds, float)
+            idv = np.asarray(idv, float)
+            if vgs.ndim == 0:
+                vgs = np.full_like(vds, float(vgs))
+            elif vds.ndim == 0:
+                vds = np.full_like(vgs, float(vds))
+            vgs_l.append(vgs)
+            vds_l.append(vds)
+            id_l.append(idv)
+            dev_l.append(np.full(vgs.size, k))
+    vgs_c = np.concatenate(vgs_l)
+    vds_c = np.concatenate(vds_l)
+    id_c = np.concatenate(id_l)
+    dev = np.concatenate(dev_l)
+    lens = np.array([d[0] for d in datasets], float)
+    scale = max(np.percentile(id_c, 95), 1e-12)
+
+    rss, p0 = [], [vth0, kp0, lam0]
+    for rs in np.asarray(rs_grid, float):
+        def residual(p, rs=rs):
+            vth, kp, lam = p
+            pred = level1_current_rs(vgs_c, vds_c, vth, kp * w / lens[dev], lam,
+                                     rs, gamma=gamma if body else 0.0, phi=phi)
+            return (pred - id_c) / scale
+
+        sol = least_squares(residual, x0=p0,
+                            bounds=([0.0, 1e-9, 0.0], [5.0, 1e-1, 1.0]),
+                            loss="linear")
+        rss.append(2.0 * float(sol.cost))
+        p0 = list(sol.x)          # warm start: neighbouring R_s are close
+
+    return {"rs": np.asarray(rs_grid, float), "rss": np.asarray(rss, float),
+            "n_points": int(id_c.size), "n_par": 4,
+            "vth": float(p0[0]), "kp": float(p0[1]), "lam": float(p0[2])}

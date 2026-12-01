@@ -64,6 +64,10 @@ instead of absorbing it into an effective mobility.
   lengths at four gate biases, fitting `R_total(L)` so the intercept pins
   `R_D + R_S` and the slope carries the transconductance. This recovers the
   parasitic to 0.6 % — something no single device can do.
+- **Measures how degenerate it was**, rather than asserting it: the profile
+  chi-square for `R_s` is computed per channel length and for the five pooled, so
+  the claim "one device cannot separate them" comes out as an interval width
+  (2.5 Ω at 0.5 µm, 32.5 Ω at 8 µm, under one grid step pooled).
 - **Runs a 120-sample tolerance Monte Carlo** on the inverter to propagate parameter
   spread into V_M and propagation delay.
 
@@ -100,36 +104,43 @@ Expected output (verbatim — this block is the actual log, not a summary):
 ```
 S1 - MOSFET I-V extraction and SPICE parameter recovery
 
-[1/7] Tier 1: ideal device, W/L = 100
+[1/8] Tier 1: ideal device, W/L = 100
   V_th  = 0.6519 V   (+0.29 % vs 0.6500)
   K_P   = 100.36 uA/V^2  (+0.36 % vs 100.00)
   lambda= 0.0194 1/V     (-3.02 % vs 0.0200)
   pooled R^2 = 0.999674   MAPE = 1.23 %
 
-[2/7] Tier 2: +10 ohm R_D + R_S
+[2/8] Tier 2: +10 ohm R_D + R_S
   V_th  = 0.5366 V   (-17.44 %)
   K_P   = 78.55 uA/V^2  (-21.45 %)
   pooled R^2 = 0.999362   <- still looks perfect
 
-[3/7] Extended fit with lumped R_s
+[3/8] Extended fit with lumped R_s
   R_s   = 7.37 ohm (true 10.0)   R^2 = 0.999483
 
-[4/7] Length sweep, total-resistance method
+[4/8] Length sweep, total-resistance method
   R_D+R_S = 50.30 ohm (true 50, +0.60 %)
   K_P     = 100.13 uA/V^2  (+0.13 %)
   V_th    = 0.6496 V (-0.05 %)  after the V_DS/2 chord correction
 
-[5/7] CMOS inverter metrics
+[5/8] Identifiability of K_P versus R_s
+  single device: 95 % interval on R_s spans 2.5 ohm at L = 0.5 um, 32.5 ohm at L = 8 um
+  five lengths pooled: < 2.5 ohm (one grid step)  (5/5 single-device intervals cover the truth)
+  model error at L = 0.5 um: 1.22 % without the body term, 0.07 % with it
+
+[6/8] CMOS inverter metrics
   V_M = 1.5943 V   gain = 67.61   t_PD = 3.91 ps
 
-[6/7] Monte Carlo, n = 120
+[7/8] Monte Carlo, n = 120
   V_M  CV = 0.94 %   t_PHL CV = 9.75 %   t_PLH CV = 3.15 %
 
-[7/7] Writing the report
-  wrote reports/report.md, reports/results.json, 10 figures
+[8/8] Writing the report
+  wrote reports/report.md, reports/results.json, 11 figures
 ```
 
-Runtime is about a minute, dominated by the 120 Monte Carlo inverter runs.
+Runtime is under a minute: the 120 Monte Carlo inverter runs take 22 s and the
+49-point profile grid behind "How degenerate is it" takes 14 s, measured on the
+laptop CPU this was developed on.
 
 ## Results
 
@@ -221,6 +232,42 @@ or gate-capacitance measurement (e.g. the gate–drain vs gate–source overlap
 capacitance). The length sweep buys the sum and the transconductance; it does not buy
 the split, and this repo does not pretend otherwise.
 
+### How degenerate is it, actually?
+
+The section above says a single device cannot separate the channel from the series
+resistance. That is a claim about a *confidence interval*, so it should be reported as
+one. The residual sum of squares is profiled over `R_s` with `(V_th, K_P, λ)` refitted
+at every grid point; the 95 % interval is the set of `R_s` whose profile χ² sits within
+3.841 of the minimum. This is not a covariance-matrix interval — at a long channel the
+Jacobian column for `R_s` collapses and a pseudo-inverse reports a *small* variance for
+a parameter that is actually unconstrained. Profiling cannot make that mistake: a flat
+profile gives a wide interval, which is the truth.
+
+| device | R_s estimate (Ω) | 95 % interval (Ω) | width (Ω) |
+|---|---|---|---|
+| L = 0.5 µm | 50.0 | 50.0 – 52.5 | 2.5 |
+| L = 1 µm | 47.5 | 45.0 – 50.0 | 5.0 |
+| L = 2 µm | 52.5 | 47.5 – 55.0 | 7.5 |
+| L = 4 µm | 42.5 | 35.0 – 50.0 | 15.0 |
+| L = 8 µm | 37.5 | 20.0 – 52.5 | 32.5 |
+| all five lengths | 50.0 | 50.0 (one grid point) | < 2.5 |
+
+The width grows monotonically with channel length, by a factor of 13 across the sweep:
+the longer the channel, the smaller the share of the on-resistance that `R_s` accounts
+for, and the less the data constrains it. **The degeneracy is therefore not a property
+of the transistor — it is a property of the geometry and bias point you measure at.**
+All five single-device intervals do cover the true 50 Ω, so a single device is not
+useless; it is imprecise, and precision is what the sweep buys. Pooling the five
+collapses the interval below one grid step.
+
+**A modelling term that turned out to matter.** The forward model here carries the body
+bias a source resistance creates (`V_BS = −I·R_S`, so `V_th` falls as the current
+rises). Omitting it leaves a 1.22 % current error at 0.5 µm, against 0.07 % with it — an
+unmodelled systematic the size of the 1.5 % measurement noise, which would inflate every
+residual scale and widen every interval for no physical reason. It does *not* move the
+extracted `R_s` by more than 0.9 Ω in any of the six fits, so the intervals above are a
+statement about the measurement geometry, not about that term.
+
 ### CMOS inverter behaviour
 
 | metric | Tier 1 | Tier 2 |
@@ -252,10 +299,12 @@ switching threshold — a 3 % V_th tolerance produces a 9.75 % delay spread.
 | Output characteristic family: noisy "measurement" with the fitted Level-1 model | Threshold extraction by √I_D extrapolation |
 | ![Parameter recovery, Tier 1 vs Tier 2](./figures/fig09_model_form_error.png) | ![CMOS inverter VTC](./figures/fig06_inverter_vtc.png) |
 | **The headline finding**: parameter bias caused by unmodelled series resistance | CMOS inverter transfer characteristic and switching threshold |
-| ![Length sweep](./figures/fig10_length_sweep.png) | ![Residuals](./figures/fig05_residuals.png) |
-| **Total-resistance method**: `R_total(L)` is linear, the intercept is `R_D+R_S`, and `1/(slope·W)` vs `V_GS` gives K_P and V_th in one shot | Relative residual across the output family |
+| ![Length sweep](./figures/fig10_length_sweep.png) | ![Identifiability](./figures/fig11_identifiability.png) |
+| **Total-resistance method**: `R_total(L)` is linear, the intercept is `R_D+R_S`, and `1/(slope·W)` vs `V_GS` gives K_P and V_th in one shot | **How degenerate the fit was**: profile chi-square for `R_s` at each length, and the interval width the sweep buys |
+| ![Residuals](./figures/fig05_residuals.png) | ![Transfer characteristic](./figures/fig02_transfer.png) |
+| Relative residual across the output family | Transfer characteristic, linear and log scale |
 
-The full set (10 figures) is in [`figures/`](./figures).
+The full set (11 figures) is in [`figures/`](./figures).
 
 ## Repository layout
 
@@ -265,7 +314,7 @@ src/
   device.py           MosfetSpec, model cards, three benches
   model.py            Level-1 physics, four-stage extraction
   characterize.py     curve sets, measurement-noise model, frame export
-  plots.py            10 figures
+  plots.py            11 figures
   run_all.py          orchestrator, inverter metrics, Monte Carlo, report
 netlists/             generated .cir files (regenerated on each run)
 data/                 measured frames and the length-sweep tables (CSV)
@@ -280,11 +329,18 @@ reports/              report.md and results.json
 - **The series resistance is only resolved as a sum.** The length sweep measures
   `R_D + R_S` (50.30 Ω against a true 50 Ω) but not the split between them — they enter
   every DC measurement identically. `R_D` vs `R_S` needs an AC or gate-capacitance
-  measurement, which this study does not do.
+  measurement, which this study does not do. The interval widths in "How degenerate is
+  it" are for the sum only; they say nothing about how well either half is known,
+  because neither half is separately observable from DC data at all.
 - **Noise is synthetic.** The 1.5 % / 0.4 µA / 12-bit model is representative, not
   measured. Real data has drift and hysteresis this study does not capture.
 - **Monte Carlo is 120 samples** to keep the runtime near a minute on a laptop. The
   reported CV values carry a few percent of sampling error themselves.
+- **The `R_s` intervals assume the residual is white.** They are profile-likelihood
+  intervals with `s²` estimated from the fit, so any remaining model-form error shows up
+  as a wider interval rather than as a bias. The body-effect term removes the largest
+  such error (1.22 % → 0.07 % of current at 0.5 µm), but "the largest" is not "the
+  only", and the 3.841 threshold itself is only exact for a linear model.
 
 ## Contributing
 

@@ -305,3 +305,54 @@ def length_sweep(df, fit_df, true_parasitic: float, vth_extracted: float,
     axes[2].legend(fontsize=6.8, loc="upper left", framealpha=0.9)
     fig.tight_layout()
     return _save(fig, outdir, "fig10_length_sweep.png")
+
+
+def identifiability(profiles: List[Dict], true_rs: float, outdir: Path) -> Path:
+    """Profile chi-square for R_s at each channel length, and the pooled fit.
+
+    Panel (a) is the whole argument: a single short channel gives a narrow
+    valley, a long channel gives one so flat that the interval runs into zero,
+    and pooling the five lengths collapses it to a line.  Panel (b) turns that
+    into the interval width, which is the number worth quoting.
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(10.2, 3.7))
+
+    colours = [C_MEAS, "#3d5a80", C_ALT, "#e09f3e", C_FIT, "#4a4e69"]
+    ax = axes[0]
+    for i, pr in enumerate(profiles):
+        d = pr["delta_chi2"]
+        m = d <= 60.0                      # the pooled curve leaves the frame
+        ax.plot(pr["rs"][m], d[m], lw=1.6, color=colours[i % len(colours)],
+                label=pr["label"])
+    ax.axhline(3.841, color="0.35", ls="--", lw=1.0)
+    ax.annotate("95 %", xy=(ax.get_xlim()[1], 3.841), xytext=(-34, 4),
+                textcoords="offset points", fontsize=7.5, color="0.35")
+    ax.axvline(true_rs, color="0.55", ls=":", lw=1.0)
+    ax.annotate(f"true {true_rs:g} Ω", xy=(true_rs, 46), xytext=(3, 0),
+                textcoords="offset points", fontsize=7, color="0.45", rotation=90,
+                bbox={"boxstyle": "square,pad=0.15", "fc": "white", "ec": "none",
+                      "alpha": 0.85})
+    ax.set_xlabel("series resistance $R_s = R_D + R_S$  (Ω)")
+    ax.set_ylabel("$\\Delta\\chi^2$ (others refitted)")
+    ax.set_ylim(0, 60)
+    ax.set_title("(a)  Profile of $R_s$  (colours as in (b))")
+
+    ax = axes[1]
+    labels = [p["label"] for p in profiles]
+    step = float(np.min(np.diff(profiles[0]["rs"])))
+    raw = [p["ci95_hi"] - p["ci95_lo"] for p in profiles]
+    # a zero-width interval is one grid point wide, not zero: show it as a
+    # visible sliver and label it, rather than drawing nothing
+    widths = [max(w, step) for w in raw]
+    cols = [colours[i % len(colours)] for i in range(len(profiles))]
+    ax.barh(np.arange(len(labels))[::-1], widths, color=cols, height=0.62)
+    for k, (w, p) in enumerate(zip(raw, profiles)):
+        txt = f"< {step:g}" if w <= 0 else f"{w:.1f}"
+        ax.text(widths[k] + 0.4, len(labels) - 1 - k, txt, va="center",
+                fontsize=7.5, color="0.25")
+    ax.set_yticks(np.arange(len(labels))[::-1])
+    ax.set_yticklabels(labels, fontsize=7.5)
+    ax.set_xlabel("95 % interval width on $R_s$  (Ω)")
+    ax.set_title("(b)  What the sweep buys")
+    ax.set_xlim(0, max(widths) * 1.22)
+    return _save(fig, outdir, "fig11_identifiability.png")

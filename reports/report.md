@@ -79,6 +79,23 @@ The bias goes to zero as `V_DS -> 0`, which is the correct small-signal limit; a
 
 **What this still cannot do.** `R_D` and `R_S` enter every DC measurement only as a sum, and a symmetric device offers no handle on the split. Separating them needs an AC or gate-capacitance measurement (e.g. the gate-drain vs gate-source overlap capacitance). The length sweep buys the sum and the transconductance; it does not buy the split, and this report does not pretend otherwise.
 
+### How degenerate is it, actually?
+
+The paragraphs above say a single device cannot separate the channel from the series resistance. That is a claim about a *confidence interval*, so it should be reported as one. The residual sum of squares is profiled over `R_s` with `(V_th, K_P, lambda)` refitted at every grid point; the 95 % interval is the set of `R_s` whose profile chi-square sits within 3.841 of the minimum.
+
+| device | R_s estimate (ohm) | 95 % interval (ohm) | width | covers 50 ohm? |
+|---|---|---|---|---|
+| L = 0.5 µm | 50.0 | 50.0 - 52.5 | 2.5 | yes |
+| L = 1 µm | 47.5 | 45.0 - 50.0 | 5.0 | yes |
+| L = 2 µm | 52.5 | 47.5 - 55.0 | 7.5 | yes |
+| L = 4 µm | 42.5 | 35.0 - 50.0 | 15.0 | yes |
+| L = 8 µm | 37.5 | 20.0 - 52.5 | 32.5 | yes |
+| all five lengths | 50.0 | 50.0 (one grid point) | < 2.5 | yes |
+
+Two things are worth reading off this table. First, the interval width grows monotonically with channel length - 2.5 ohm at L = 0.5 um against 32.5 ohm at L = 8 um - because the longer the channel, the smaller the share of the on-resistance that `R_s` accounts for, and the less the data constrains it. The degeneracy is therefore not a property of the transistor, it is a property of the *bias point and geometry you measure at*. Second, 5 of the 5 single-device intervals do cover the truth, so a single device is not useless - it is simply not precise, and the precision is what a length sweep buys: pooling the five collapses the interval to less than one grid step.
+
+**A modelling term that turned out to matter.** The forward model here carries the body bias that a source resistance creates (`V_BS = -I*R_S`, so `V_th` drops as the current rises). Omitting it leaves a 1.22 % current error at L = 0.5 um, against 0.07 % with it - an unmodelled systematic of the same size as the 1.5 % measurement noise, which would inflate every residual scale and widen every interval for no physical reason. It does *not* move the extracted `R_s` by more than 0.9 ohm in any of the six fits, so the intervals above are a statement about the measurement geometry, not about that term.
+
 ## 5. CMOS inverter behaviour
 
 | metric | Tier 1 | Tier 2 |
@@ -122,6 +139,8 @@ The bias goes to zero as `V_DS -> 0`, which is the correct small-signal limit; a
 ![Parameter recovery, Tier 1 vs Tier 2](../figures/fig09_model_form_error.png)
 
 ![Total-resistance method: R_total vs L, and 1/slope vs V_GS](../figures/fig10_length_sweep.png)
+
+![Profile chi-square for R_s at each length, and the interval width it buys](../figures/fig11_identifiability.png)
 
 ## 8. Conclusions
 

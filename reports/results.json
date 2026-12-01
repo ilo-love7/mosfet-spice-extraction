@@ -371,5 +371,98 @@
     "vth_offset_V": 0.05,
     "true_vth": 0.65,
     "err_vth_pct": -0.054558090402437094
+  },
+  "identifiability": {
+    "profiles": [
+      {
+        "label": "L = 0.5 \u00b5m",
+        "rs_best": 50.0,
+        "ci95_lo": 50.0,
+        "ci95_hi": 52.5,
+        "covers_truth": true,
+        "rs_no_body": 50.68231820555613,
+        "err_no_body_pct": 1.364636411112258
+      },
+      {
+        "label": "L = 1 \u00b5m",
+        "rs_best": 47.5,
+        "ci95_lo": 45.0,
+        "ci95_hi": 50.0,
+        "covers_truth": true,
+        "rs_no_body": 47.59286551690673,
+        "err_no_body_pct": -4.814268966186546
+      },
+      {
+        "label": "L = 2 \u00b5m",
+        "rs_best": 52.5,
+        "ci95_lo": 47.5,
+        "ci95_hi": 55.0,
+        "covers_truth": true,
+        "rs_no_body": 52.128704598380786,
+        "err_no_body_pct": 4.2574091967615715
+      },
+      {
+        "label": "L = 4 \u00b5m",
+        "rs_best": 42.5,
+        "ci95_lo": 35.0,
+        "ci95_hi": 50.0,
+        "covers_truth": true,
+        "rs_no_body": 43.27218263523697,
+        "err_no_body_pct": -13.455634729526054
+      },
+      {
+        "label": "L = 8 \u00b5m",
+        "rs_best": 37.5,
+        "ci95_lo": 20.0,
+        "ci95_hi": 52.5,
+        "covers_truth": true,
+        "rs_no_body": 36.62859483864272,
+        "err_no_body_pct": -26.74281032271456
+      },
+      {
+        "label": "all five lengths",
+        "rs_best": 50.0,
+        "ci95_lo": 50.0,
+        "ci95_hi": 50.0,
+        "covers_truth": true,
+        "rs_no_body": 50.40426017580383,
+        "err_no_body_pct": 0.8085203516076547
+      }
+    ],
+    "true_rs": 50.0,
+    "grid_step": 2.5,
+    "shortest": {
+      "label": "L = 0.5 \u00b5m",
+      "rs_best": 50.0,
+      "ci95_lo": 50.0,
+      "ci95_hi": 52.5,
+      "covers_truth": true,
+      "rs_no_body": 50.68231820555613,
+      "err_no_body_pct": 1.364636411112258
+    },
+    "longest": {
+      "label": "L = 8 \u00b5m",
+      "rs_best": 37.5,
+      "ci95_lo": 20.0,
+      "ci95_hi": 52.5,
+      "covers_truth": true,
+      "rs_no_body": 36.62859483864272,
+      "err_no_body_pct": -26.74281032271456
+    },
+    "pooled": {
+      "label": "all five lengths",
+      "rs_best": 50.0,
+      "ci95_lo": 50.0,
+      "ci95_hi": 50.0,
+      "covers_truth": true,
+      "rs_no_body": 50.40426017580383,
+      "err_no_body_pct": 0.8085203516076547
+    },
+    "model_err_pct": {
+      "with_body": 0.07248369812848597,
+      "no_body": 1.2237012461261507
+    },
+    "max_delta_no_body": 0.8714051613572806,
+    "n_cover": 5
   }
 }

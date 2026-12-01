@@ -40,7 +40,8 @@ from characterize import (add_measurement_noise, as_fit_inputs, save_frames,
 from device import (DEFAULT_NMOS, DEFAULT_PMOS, PARASITIC_NMOS, MosfetSpec,
                     inverter_bench, nmos_output_bench, parse_family)  # noqa: E402
 from model import (extract_from_linear_region, extract_lambda, fit_joint,
-                   fit_with_series_resistance, level1_current)  # noqa: E402
+                   fit_multilength, fit_with_series_resistance,
+                   level1_current, level1_current_rs, profile_rs)  # noqa: E402
 from ngspice_runner import run  # noqa: E402
 
 VGS_LIST = [1.5, 2.0, 2.5, 3.0, 3.5]
@@ -278,13 +279,125 @@ def run_length_sweep() -> dict:
     }
 
 
+def run_identifiability() -> dict:
+    """Measure the (K_P, R_s) degeneracy instead of asserting it.
+
+    The prose used to say that a single device cannot separate the channel from
+    the series resistance. This turns that sentence into a number.
+
+    For each channel length, and then for the five pooled, the residual sum of
+    squares is profiled over ``R_s`` with ``(V_th, K_P, lambda)`` refitted at
+    every grid point. The 95 % interval is the set of ``R_s`` whose profile
+    chi-square is within 3.841 of the minimum.
+
+    The forward model includes the body bias a source resistance creates
+    (``V_BS = -I*R_S``). Omitting it is not a detail: at 0.5 um it is a 1.2 %
+    current error, and a fit that omits it pushes the difference into ``R_s``.
+    Both variants are fitted so the cost of the omission is reported rather than
+    assumed.
+    """
+    w = DEFAULT_NMOS.w
+    gamma, phi = DEFAULT_NMOS.gamma, DEFAULT_NMOS.phi
+    lengths = [0.5e-6, 1.0e-6, 2.0e-6, 4.0e-6, 8.0e-6]
+    vgs_list = [1.5, 2.0, 2.5, 3.0]
+    rd = rs = 25.0
+    true_rs = rd + rs
+
+    sets, clean = [], []
+    lsb = 5e-3 / (2 ** 12 - 1)
+    for k, length in enumerate(lengths):
+        spec = MosfetSpec(name="NMOS", polarity="n", vto=DEFAULT_NMOS.vto,
+                          kp=DEFAULT_NMOS.kp, lam=DEFAULT_NMOS.lam,
+                          gamma=gamma, phi=phi, w=w, l=length, rd=rd, rs=rs)
+        family = parse_family(run(nmos_output_bench(spec, vgs_list, vds_max=0.3,
+                                                    step=0.01)),
+                              "vds", len(vgs_list))
+        # the same instrument model the rest of the study uses, one seed per
+        # length so the five devices are independent measurements
+        rng = np.random.default_rng(100 + k)
+        curves = []
+        for vgs, (vds, idv) in zip(vgs_list, family):
+            noisy = idv * (1.0 + 0.015 * rng.standard_normal(idv.shape))
+            noisy = noisy + 0.4e-6 + 0.3e-6 * rng.standard_normal(idv.shape)
+            curves.append((vgs, vds, np.maximum(np.round(noisy / lsb) * lsb, 0.0)))
+        sets.append((length, curves))
+        clean.append((length, family))
+
+    # model-form error of the two forward variants, at the true parameters on
+    # the noiseless curves: this is what justifies carrying the body term
+    L0, fam0 = clean[0]
+    vg0 = np.concatenate([np.full_like(vd, float(v)) for v, (vd, _) in zip(vgs_list, fam0)])
+    vd0 = np.concatenate([vd for _, (vd, _) in zip(vgs_list, fam0)])
+    id0 = np.concatenate([i for _, (_, i) in zip(vgs_list, fam0)])
+    keep = id0 > 0.02 * id0.max()
+    model_err = {}
+    for tag, g in (("with_body", gamma), ("no_body", 0.0)):
+        pred = level1_current_rs(vg0, vd0, DEFAULT_NMOS.vto,
+                                 DEFAULT_NMOS.kp * w / L0, DEFAULT_NMOS.lam,
+                                 true_rs, gamma=g, phi=phi)
+        model_err[tag] = float(np.max(np.abs(pred[keep] - id0[keep]) / id0[keep]) * 100)
+
+    grid = np.arange(0.0, 120.0 + 1e-9, 2.5)
+    profiles = []
+    for length, curves in sets:
+        pr = profile_rs([(length, curves)], w, grid, DEFAULT_NMOS.vto,
+                        DEFAULT_NMOS.kp, DEFAULT_NMOS.lam, gamma=gamma, phi=phi)
+        pr["label"] = f"L = {length * 1e6:g} µm"
+        profiles.append(pr)
+    pooled = profile_rs(sets, w, grid, DEFAULT_NMOS.vto, DEFAULT_NMOS.kp,
+                        DEFAULT_NMOS.lam, gamma=gamma, phi=phi)
+    pooled["label"] = "all five lengths"
+    profiles.append(pooled)
+
+    for pr in profiles:
+        rss = pr["rss"]
+        dof = max(pr["n_points"] - pr["n_par"], 1)
+        s2 = rss.min() / dof
+        pr["delta_chi2"] = (rss - rss.min()) / s2
+        inside = pr["rs"][pr["delta_chi2"] <= 3.841]
+        pr["rs_best"] = float(pr["rs"][int(rss.argmin())])
+        pr["ci95_lo"] = float(inside.min()) if inside.size else float(pr["rs"].min())
+        pr["ci95_hi"] = float(inside.max()) if inside.size else float(pr["rs"].max())
+        pr["covers_truth"] = bool(pr["ci95_lo"] <= true_rs <= pr["ci95_hi"])
+
+    # cost of dropping the body bias: same data, same estimator, one term less
+    no_body = []
+    for length, curves in sets:
+        fit_nb, _ = fit_multilength([(length, curves)], w, DEFAULT_NMOS.vto,
+                                    DEFAULT_NMOS.kp, DEFAULT_NMOS.lam, 10.0,
+                                    body=False)
+        no_body.append({"label": f"L = {length * 1e6:g} µm",
+                        "rs": fit_nb.residual_scale,
+                        "err_pct": error_pct(fit_nb.residual_scale, true_rs)})
+    fit_nb_pool, _ = fit_multilength(sets, w, DEFAULT_NMOS.vto, DEFAULT_NMOS.kp,
+                                     DEFAULT_NMOS.lam, 10.0, body=False)
+    no_body.append({"label": "all five lengths",
+                    "rs": fit_nb_pool.residual_scale,
+                    "err_pct": error_pct(fit_nb_pool.residual_scale, true_rs)})
+
+    plots.identifiability(profiles, true_rs, FIG)
+    rows = [{k: pr[k] for k in ("label", "rs_best", "ci95_lo", "ci95_hi",
+                                "covers_truth")} for pr in profiles]
+    for row, nb in zip(rows, no_body):
+        row["rs_no_body"] = nb["rs"]
+        row["err_no_body_pct"] = nb["err_pct"]
+    pd.DataFrame(rows).to_csv(DATA / "identifiability.csv", index=False)
+
+    return {"profiles": rows, "true_rs": true_rs, "grid_step": float(grid[1] - grid[0]),
+            "shortest": rows[0], "longest": rows[4], "pooled": rows[5],
+            "model_err_pct": model_err,
+            "max_delta_no_body": float(max(abs(r["rs_best"] - r["rs_no_body"])
+                                           for r in rows)),
+            "n_cover": sum(1 for r in rows[:5] if r["covers_truth"])}
+
+
 def main() -> None:
     for d in (FIG, DATA, REPORT):
         d.mkdir(parents=True, exist_ok=True)
 
     results: dict = {"device": {}, "tiers": [], "monte_carlo": {},
                      "length_sweep": {}}
-    n_steps = 7
+    n_steps = 8
     print("S1 - MOSFET I-V extraction and SPICE parameter recovery")
 
     # ---- Tier 1: closed loop on a device the model can represent ----------
@@ -377,8 +490,25 @@ def main() -> None:
     print(f"  V_th    = {ls['vth_extracted']:.4f} V "
           f"({ls['err_vth_pct']:+.2f} %)  after the V_DS/2 chord correction")
 
+    log_step(5, n_steps, "Identifiability of K_P versus R_s")
+    ident = run_identifiability()
+    results["identifiability"] = ident
+    print(f"  single device: 95 % interval on R_s spans "
+          f"{ident['shortest']['ci95_hi'] - ident['shortest']['ci95_lo']:.1f} ohm "
+          f"at L = 0.5 um, "
+          f"{ident['longest']['ci95_hi'] - ident['longest']['ci95_lo']:.1f} ohm "
+          f"at L = 8 um")
+    pw = ident['pooled']['ci95_hi'] - ident['pooled']['ci95_lo']
+    print(f"  five lengths pooled: "
+          + (f"< {ident['grid_step']:.1f} ohm (one grid step)  "
+             if pw <= 0 else f"{pw:.2f} ohm  ")
+          + f"({ident['n_cover']}/5 single-device intervals cover the truth)")
+    print(f"  model error at L = 0.5 um: "
+          f"{ident['model_err_pct']['no_body']:.2f} % without the body term, "
+          f"{ident['model_err_pct']['with_body']:.2f} % with it")
+
     # ---- Figures ---------------------------------------------------------
-    log_step(5, n_steps, "CMOS inverter metrics")
+    log_step(6, n_steps, "CMOS inverter metrics")
     print(f"  V_M = {tier1['metrics']['VM_V']:.4f} V   "
           f"gain = {tier1['metrics']['max_gain']:.2f}   "
           f"t_PD = {tier1['metrics']['tpd_s'] * 1e12:.2f} ps")
@@ -393,7 +523,7 @@ def main() -> None:
     plots.model_form_error(results["tiers"], FIG)
 
     # ---- Monte Carlo -----------------------------------------------------
-    log_step(6, n_steps, f"Monte Carlo, n = {MC_SAMPLES}")
+    log_step(7, n_steps, f"Monte Carlo, n = {MC_SAMPLES}")
     mc = monte_carlo(n=MC_SAMPLES)
     nominal = {"vm": tier1["metrics"]["VM_V"], "tphl": tier1["metrics"]["tphl_s"],
                "tplh": tier1["metrics"]["tplh_s"]}
@@ -415,7 +545,7 @@ def main() -> None:
 
     (REPORT / "results.json").write_text(json.dumps(results, indent=2, default=float),
                                          encoding="utf-8")
-    log_step(7, n_steps, "Writing the report")
+    log_step(8, n_steps, "Writing the report")
     write_report(results, fit1, fit2, fit2r, rs_est, truth2)
     print(f"  wrote reports/report.md, reports/results.json, "
           f"{len(list(FIG.glob('*.png')))} figures")
@@ -557,6 +687,53 @@ def write_report(results, fit1, fit2, fit2r, rs_est, truth2) -> None:
         "The length sweep buys the sum and the transconductance; it does not "
         "buy the split, and this report does not pretend otherwise.\n")
 
+    # ---- how degenerate is it, actually? ---------------------------------
+    idf = results["identifiability"]
+    add("### How degenerate is it, actually?\n")
+    add("The paragraphs above say a single device cannot separate the channel "
+        "from the series resistance. That is a claim about a *confidence "
+        "interval*, so it should be reported as one. The residual sum of squares "
+        "is profiled over `R_s` with `(V_th, K_P, lambda)` refitted at every grid "
+        "point; the 95 % interval is the set of `R_s` whose profile chi-square "
+        "sits within 3.841 of the minimum.\n")
+    add("| device | R_s estimate (ohm) | 95 % interval (ohm) | width | covers 50 ohm? |")
+    add("|---|---|---|---|---|")
+    for row in idf["profiles"]:
+        width = row["ci95_hi"] - row["ci95_lo"]
+        if width <= 0:
+            w_txt = f"< {idf['grid_step']:g}"
+            rng_txt = f"{row['ci95_lo']:.1f} (one grid point)"
+        else:
+            w_txt = f"{width:.1f}"
+            rng_txt = f"{row['ci95_lo']:.1f} - {row['ci95_hi']:.1f}"
+        add(f"| {row['label']} | {row['rs_best']:.1f} | {rng_txt} | {w_txt} | "
+            f"{'yes' if row['covers_truth'] else '**no**'} |")
+    add("")
+    add(f"Two things are worth reading off this table. First, the interval width "
+        f"grows monotonically with channel length - "
+        f"{idf['shortest']['ci95_hi'] - idf['shortest']['ci95_lo']:.1f} ohm at "
+        f"L = 0.5 um against "
+        f"{idf['longest']['ci95_hi'] - idf['longest']['ci95_lo']:.1f} ohm at "
+        "L = 8 um - because the longer the channel, the smaller the share of the "
+        "on-resistance that `R_s` accounts for, and the less the data constrains "
+        "it. The degeneracy is therefore not a property of the transistor, it is "
+        "a property of the *bias point and geometry you measure at*. Second, "
+        f"{idf['n_cover']} of the 5 single-device intervals do cover the truth, "
+        "so a single device is not useless - it is simply not precise, and the "
+        "precision is what a length sweep buys: pooling the five collapses the "
+        f"interval to {'less than one grid step' if idf['pooled']['ci95_hi'] - idf['pooled']['ci95_lo'] <= 0 else 'a fraction of an ohm'}.\n")
+    add("**A modelling term that turned out to matter.** The forward model here "
+        "carries the body bias that a source resistance creates "
+        "(`V_BS = -I*R_S`, so `V_th` drops as the current rises). Omitting it "
+        f"leaves a {idf['model_err_pct']['no_body']:.2f} % current error at "
+        f"L = 0.5 um, against {idf['model_err_pct']['with_body']:.2f} % with it - "
+        "an unmodelled systematic of the same size as the 1.5 % measurement "
+        "noise, which would inflate every residual scale and widen every "
+        "interval for no physical reason. It does *not* move the extracted "
+        f"`R_s` by more than {idf['max_delta_no_body']:.1f} ohm in any of the six "
+        "fits, so the intervals above are a statement about the measurement "
+        "geometry, not about that term.\n")
+
     add("## 5. CMOS inverter behaviour\n")
     add("| metric | Tier 1 | Tier 2 |")
     add("|---|---|---|")
@@ -599,6 +776,9 @@ def write_report(results, fit1, fit2, fit2r, rs_est, truth2) -> None:
         ("fig09_model_form_error.png", "Parameter recovery, Tier 1 vs Tier 2"),
         ("fig10_length_sweep.png",
          "Total-resistance method: R_total vs L, and 1/slope vs V_GS"),
+        ("fig11_identifiability.png",
+         "Profile chi-square for R_s at each length, and the interval width it "
+         "buys"),
     ]:
         add(f"![{caption}](../figures/{name})\n")
 

@@ -59,6 +59,9 @@
 - **用沟道长度扫描打破"沟道／寄生"简并**：五个沟道长度 × 四个栅压，
   对 `R_total(L)` 做直线拟合，截距钉住 `R_D + R_S`，斜率承载跨导。
   单颗器件做不到这件事，这里把寄生电阻恢复到 0.6 %。
+- **把简并度测出来，而不是宣称出来**：对每个沟道长度以及五个长度合并后，
+  分别计算 `R_s` 的 profile 卡方，于是「单颗器件分不开」这句话变成一个区间宽度
+  （0.5 µm 时 2.5 Ω，8 µm 时 32.5 Ω，合并后不足一个网格步长）。
 - **120 次容差蒙特卡洛**：把参数散布传播到反相器的 V_M 与传输延迟上。
 
 ## 安装
@@ -93,36 +96,42 @@ python src/run_all.py
 ```
 S1 - MOSFET I-V extraction and SPICE parameter recovery
 
-[1/7] Tier 1: ideal device, W/L = 100
+[1/8] Tier 1: ideal device, W/L = 100
   V_th  = 0.6519 V   (+0.29 % vs 0.6500)
   K_P   = 100.36 uA/V^2  (+0.36 % vs 100.00)
   lambda= 0.0194 1/V     (-3.02 % vs 0.0200)
   pooled R^2 = 0.999674   MAPE = 1.23 %
 
-[2/7] Tier 2: +10 ohm R_D + R_S
+[2/8] Tier 2: +10 ohm R_D + R_S
   V_th  = 0.5366 V   (-17.44 %)
   K_P   = 78.55 uA/V^2  (-21.45 %)
   pooled R^2 = 0.999362   <- still looks perfect
 
-[3/7] Extended fit with lumped R_s
+[3/8] Extended fit with lumped R_s
   R_s   = 7.37 ohm (true 10.0)   R^2 = 0.999483
 
-[4/7] Length sweep, total-resistance method
+[4/8] Length sweep, total-resistance method
   R_D+R_S = 50.30 ohm (true 50, +0.60 %)
   K_P     = 100.13 uA/V^2  (+0.13 %)
   V_th    = 0.6496 V (-0.05 %)  after the V_DS/2 chord correction
 
-[5/7] CMOS inverter metrics
+[5/8] Identifiability of K_P versus R_s
+  single device: 95 % interval on R_s spans 2.5 ohm at L = 0.5 um, 32.5 ohm at L = 8 um
+  five lengths pooled: < 2.5 ohm (one grid step)  (5/5 single-device intervals cover the truth)
+  model error at L = 0.5 um: 1.22 % without the body term, 0.07 % with it
+
+[6/8] CMOS inverter metrics
   V_M = 1.5943 V   gain = 67.61   t_PD = 3.91 ps
 
-[6/7] Monte Carlo, n = 120
+[7/8] Monte Carlo, n = 120
   V_M  CV = 0.94 %   t_PHL CV = 9.75 %   t_PLH CV = 3.15 %
 
-[7/7] Writing the report
-  wrote reports/report.md, reports/results.json, 10 figures
+[8/8] Writing the report
+  wrote reports/report.md, reports/results.json, 11 figures
 ```
 
-耗时约一分钟，几乎全部花在 120 次蒙特卡洛反相器仿真上。
+耗时不到一分钟：120 次蒙特卡洛反相器仿真占 22 s，「到底有多简并」那 49 个网格点的
+profile 计算占 14 s（在开发用的笔记本 CPU 上实测）。
 
 ## 结果
 
@@ -208,6 +217,35 @@ R_total(L) = [1 / (W · µ · C_ox · (V_GS − V_th − V_DS/2))] · L + (R_D +
 （比如栅漏与栅源交叠电容）。长度扫描买到的是"和"和跨导；
 它买不到"拆分"，这个仓库也不假装买到了。
 
+### 到底有多简并？
+
+上一节说单颗器件分不开沟道与串阻。这句话其实是在讲**置信区间**，那就该按区间来报。
+做法是对 `R_s` 做残差平方和的 profile：每个网格点上把 `(V_th, K_P, λ)` 重新拟合，
+95 % 区间就是 profile 卡方落在最小值 3.841 以内的那些 `R_s`。
+这里刻意不用协方差矩阵区间——长沟道下 `R_s` 的雅可比列会塌缩，
+伪逆会给一个**其实完全不受约束**的参数报出**很小**的方差；profile 犯不了这个错，
+平坦的 profile 自然给出宽区间，而那是事实。
+
+| 器件 | `R_s` 估计（Ω） | 95 % 区间（Ω） | 宽度（Ω） |
+|---|---|---|---|
+| L = 0.5 µm | 50.0 | 50.0 – 52.5 | 2.5 |
+| L = 1 µm | 47.5 | 45.0 – 50.0 | 5.0 |
+| L = 2 µm | 52.5 | 47.5 – 55.0 | 7.5 |
+| L = 4 µm | 42.5 | 35.0 – 50.0 | 15.0 |
+| L = 8 µm | 37.5 | 20.0 – 52.5 | 32.5 |
+| 五个长度合并 | 50.0 | 50.0（一个网格点） | < 2.5 |
+
+宽度随沟道长度单调变大，整个扫描跨度是 13 倍：沟道越长，`R_s` 在总导通电阻里占的
+份额越小，数据对它的约束就越弱。**所以简并不是晶体管的性质，而是你测量时的几何与
+偏置点的性质。** 五条单器件区间全都覆盖了真实的 50 Ω，说明单颗器件并非无用，
+只是不精确；而精确度正是扫描买到的东西——五个长度合并后区间塌到一个网格点以内。
+
+**一个没想到会重要的建模项。** 这里的正向模型带了源极串阻造成的体偏
+（`V_BS = −I·R_S`，电流越大 `V_th` 越低）。漏掉它会在 0.5 µm 处留下 1.22 % 的电流误差，
+带上之后是 0.07 %——这是个和 1.5 % 测量噪声同量级的未建模系统误差，
+会让每个残差尺度虚胖、每个区间无谓变宽。但它在六次拟合里都没有让提取出的 `R_s`
+移动超过 0.9 Ω，所以上面的区间讲的是测量几何，不是这一项。
+
 ### CMOS 反相器行为
 
 | 指标 | Tier 1 | Tier 2 |
@@ -239,10 +277,12 @@ V_th 有 3 % 的容差，就会带来 9.75 % 的延迟散布。
 | 输出特性曲线族：带噪"测量值"与 Level-1 拟合 | 由 √I_D 外推提取阈值 |
 | ![参数恢复：Tier 1 与 Tier 2](./figures/fig09_model_form_error.png) | ![CMOS 反相器传输特性](./figures/fig06_inverter_vtc.png) |
 | **核心结论**：未建模串阻导致的参数偏差 | CMOS 反相器传输特性与翻转阈值 |
-| ![沟道长度扫描](./figures/fig10_length_sweep.png) | ![相对残差](./figures/fig05_residuals.png) |
-| **总电阻法**：`R_total(L)` 是直线，截距即 `R_D+R_S`；`1/(slope·W)` 对 `V_GS` 一次给出 K_P 与 V_th | 输出曲线族上的相对残差 |
+| ![沟道长度扫描](./figures/fig10_length_sweep.png) | ![可辨识性](./figures/fig11_identifiability.png) |
+| **总电阻法**：`R_total(L)` 是直线，截距即 `R_D+R_S`；`1/(slope·W)` 对 `V_GS` 一次给出 K_P 与 V_th | **拟合到底有多简并**：各长度下 `R_s` 的 profile 卡方，以及扫描换来的区间宽度 |
+| ![相对残差](./figures/fig05_residuals.png) | ![转移特性](./figures/fig02_transfer.png) |
+| 输出曲线族上的相对残差 | 转移特性（线性与对数坐标） |
 
-完整 10 张图见 [`figures/`](./figures)。
+完整 11 张图见 [`figures/`](./figures)。
 
 ## 仓库结构
 
@@ -252,7 +292,7 @@ src/
   device.py           MosfetSpec、模型卡、三套测试台
   model.py            Level-1 物理与四阶段提取
   characterize.py     曲线集、测量噪声模型、数据帧导出
-  plots.py            10 张图
+  plots.py            11 张图
   run_all.py          编排、反相器指标、蒙特卡洛、报告生成
 netlists/             生成的 .cir 文件（每次运行重建）
 data/                 测量数据帧与长度扫描表格（CSV）
@@ -267,10 +307,16 @@ reports/              report.md 与 results.json
 - **串阻只被拆到"和"这一层。** 长度扫描测出的是 `R_D + R_S`
   （50.30 Ω，真值 50 Ω），而不是二者各自的份额——在任何直流测量里它们都长得一样。
   要分开 `R_D` 与 `R_S`，需要交流或栅电容测量，本研究没有做。
+  「到底有多简并」一节给出的区间宽度只针对这个和；它没有、也不可能说明各自那一半
+  有多准，因为从直流数据里两半根本不可分别观测。
 - **噪声是合成的。** 1.5 % / 0.4 µA / 12 bit 是代表性模型，不是实测数据。
   真实数据还有漂移与回滞，本研究未覆盖。
 - **蒙特卡洛只跑 120 次**，为的是把运行时间压在一分钟左右。
   报告里的变异系数本身还带着几个百分点的采样误差。
+- **`R_s` 的区间假设残差是白噪声。** 它是 profile 似然区间，`s²` 由拟合残差估得，
+  所以任何残余的模型形式误差会表现为区间变宽，而不是偏差。
+  体效应项消掉了其中最大的一项（0.5 µm 处电流误差 1.22 % → 0.07 %），
+  但「最大的一项」不等于「唯一的一项」；而且 3.841 这个阈值本身只对线性模型严格成立。
 
 ## 参与贡献
 
