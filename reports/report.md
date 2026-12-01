@@ -36,7 +36,50 @@ Tier 2 adds 10 ohm of drain+source series resistance - physics a Level-1 card ca
 * R^2 drops from 0.999674 to 0.999362
 * Adding one lumped R_s parameter to the model recovers R_s = 7.37 ohm against a true 10 ohm, and lifts R^2 to 0.999483
 
-## 4. CMOS inverter behaviour
+## 4. Separating the series resistance from the channel
+
+Section 3 leaves a loose end. A single device measures one number, `R_total = R_ch + (R_D + R_S)`, and the two terms are degenerate: a mobility that is too low and a series resistance that is too high produce the *same* output curve. The lumped `R_s` fit above is therefore a description, not a measurement - it cannot tell you whether the recovered ohms are real resistance or absorbed mobility.
+
+So this experiment uses a deliberately different device set: `R_D = R_S = 25 ohm`, i.e. 50 ohm total, larger than Tier 2's 10 ohm. The reason is leverage: the parasitic is only resolvable if it is a sizeable fraction of `R_total`, and here it ranges from 70 % of the total at the shortest channel to 5 % at the longest.
+
+Sweeping the channel length at fixed width breaks that degeneracy, because only `R_ch` scales with L:
+
+```
+R_total(L) = [1 / (W * mu * C_ox * (V_GS - V_th - V_DS/2))] * L + (R_D + R_S)
+             \_________________ slope _________________/     \__ intercept __/
+```
+
+Five lengths (0.5, 1, 2, 4, 8 um) at four gate biases, probed at V_DS = 0.1 V:
+
+| V_GS (V) | slope (ohm/um) | G_ch = 1/(slope*W) (uA/V) | R_parasitic (ohm) |
+|---|---|---|---|
+| 1.5 | 124.79 | 80.1 | 50.55 |
+| 2 | 76.80 | 130.2 | 50.30 |
+| 2.5 | 55.47 | 180.3 | 50.20 |
+| 3 | 43.42 | 230.3 | 50.14 |
+
+The `G_ch` column is the one to look at: it is `W * K_P * (V_GS - V_th - V_DS/2)` divided by W, i.e. a straight line in `V_GS` whose **slope is K_P itself** and whose **zero crossing is `V_th + V_DS/2`**. The four rows rise by 100.13 uA/V per volt - that is the extracted K_P, obtained without ever touching a nonlinear fit.
+
+Its zero crossing lands at 0.6996 V, and subtracting the chord-conductance offset V_DS/2 = 0.05 V gives V_th = 0.6496 V against a true 0.6500 (-0.05 %).
+
+That offset is worth spelling out because it looks like a bug and is not one. In the linear region `I_D = beta[(V_GS-V_th)V_DS - V_DS^2/2]`, so the *chord* conductance `I_D/V_DS` responds to `V_GS - V_th - V_DS/2`, not to `V_GS - V_th`. Extrapolating the chord to zero therefore returns `V_th + V_DS/2` = 0.6996 V. Ignoring the correction would cost 7.7 % on V_th - far more than the noise, and entirely systematic.
+
+Back to the fourth column: the intercept is stable across bias (mean **50.30 ohm** against a true 50 ohm, +0.60 %) and drifts only 0.41 ohm over the whole bias range - which is the whole point: the number now comes from a fit whose intercept is *pinned* by the L = 0 extrapolation instead of floating free inside a nonlinear fit.
+
+**The probe voltage matters, and the trend is measurable.** A finite `V_DS` is not the intrinsic channel voltage - `R_D + R_S` drops part of it - so a large probe inflates the extrapolated intercept. Reading the same simulation at four probe points shows it directly:
+
+| V_DS probe (V) | R_parasitic (ohm) | error |
+|---|---|---|
+| 0.02 | 50.06 | +0.12 % |
+| 0.05 | 50.15 | +0.29 % |
+| 0.1 (used) | 50.30 | +0.60 % |
+| 0.2 | 50.63 | +1.26 % |
+
+The bias goes to zero as `V_DS -> 0`, which is the correct small-signal limit; at the 0.1 V actually used it costs 0.60 %. A report that only quoted the 50.30 ohm number would hide that the method has a probe-voltage knob and that it is not free.
+
+**What this still cannot do.** `R_D` and `R_S` enter every DC measurement only as a sum, and a symmetric device offers no handle on the split. Separating them needs an AC or gate-capacitance measurement (e.g. the gate-drain vs gate-source overlap capacitance). The length sweep buys the sum and the transconductance; it does not buy the split, and this report does not pretend otherwise.
+
+## 5. CMOS inverter behaviour
 
 | metric | Tier 1 | Tier 2 |
 |---|---|---|
@@ -48,7 +91,7 @@ Tier 2 adds 10 ohm of drain+source series resistance - physics a Level-1 card ca
 | t_PLH (ps) | 4.85 | 4.69 |
 | t_PD (ps) | 3.91 | 4.01 |
 
-## 5. Tolerance Monte Carlo
+## 6. Tolerance Monte Carlo
 
 120 inverter runs with 1-sigma tolerances of 3 % (V_th), 5 % (K_P) and 10 % (lambda):
 
@@ -58,7 +101,7 @@ Tier 2 adds 10 ohm of drain+source series resistance - physics a Level-1 card ca
 | t_PHL (ps) | 2.9907 | 0.2917 | 9.75 % | 2.563 - 3.508 |
 | t_PLH (ps) | 4.8505 | 0.1530 | 3.15 % | 4.599 - 5.093 |
 
-## 6. Figures
+## 7. Figures
 
 ![Output family, measurement vs fit](../figures/fig01_output_family.png)
 
@@ -78,8 +121,11 @@ Tier 2 adds 10 ohm of drain+source series resistance - physics a Level-1 card ca
 
 ![Parameter recovery, Tier 1 vs Tier 2](../figures/fig09_model_form_error.png)
 
-## 7. Conclusions
+![Total-resistance method: R_total vs L, and 1/slope vs V_GS](../figures/fig10_length_sweep.png)
+
+## 8. Conclusions
 
 1. A three-stage + joint least-squares pipeline recovers V_th, K_P and lambda to better than ~1 % from 1.5 %-noisy data - the extraction is not the bottleneck.
 2. Model-form error dominates: unmodelled series resistance shifts K_P by -21.5 % even though the fit still looks good (R^2 > 0.99). Goodness-of-fit is not a validity certificate.
 3. One extra parameter (R_s) is enough to remove most of that bias, which is the standard argument for using higher-level compact models before trusting extracted parameters in a design flow.
+4. A length sweep turns that lumped R_s into a *measurement*: the intercept of R_total(L) pins R_D+R_S to 50.30 ohm (+0.60 % against a true 50 ohm) and the slope gives K_P to +0.13 %. Splitting R_D from R_S is still out of reach of DC data alone - that limit is physical, not an implementation gap.

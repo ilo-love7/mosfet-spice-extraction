@@ -218,3 +218,90 @@ def model_form_error(rows: List[Dict[str, float]], outdir: Path) -> Path:
         ax.set_title(label.split("  ")[0] + " recovery")
     axes[0].legend(fontsize=7.5)
     return _save(fig, outdir, "fig09_model_form_error.png")
+
+
+def length_sweep(df, fit_df, true_parasitic: float, vth_extracted: float,
+                 w: float, vth_raw: float, outdir: Path) -> Path:
+    """Total-resistance method: R_total vs channel length, and the mobility fit.
+
+    Left: ``R_total(L)`` at several gate biases.  The intercepts are the
+    parasitic sum ``R_D+R_S``; the slopes carry the transconductance.  The main
+    axes span a factor of ~15 in R, so the intercept is invisible there - the
+    inset is what actually shows the lines converging on one point.
+    Right: ``G_ch = 1/(slope*W)``, which is ``KP*(V_GS - V_th - V_DS/2)`` and
+    therefore linear in ``V_GS``: its slope is KP and its zero crossing is
+    ``V_th + V_DS/2``, giving both without a separate threshold extraction.
+    """
+    vgs_values = sorted(df["VGS_V"].unique())
+    fig, axes = plt.subplots(1, 3, figsize=(12.6, 3.5))
+
+    colours = [C_MEAS, C_FIT, C_ALT, C_GREY]
+    for i, vgs in enumerate(vgs_values):
+        sub = df[df["VGS_V"] == vgs]
+        colour = colours[i % 4]
+        axes[0].plot(sub["L_um"], sub["R_total_ohm"], "o-", lw=1.2,
+                     color=colour, label=f"{vgs:.1f} V")
+        f = fit_df[fit_df["VGS_V"] == vgs].iloc[0]
+        grid = np.linspace(0, sub["L_um"].max() * 1.05, 50)
+        axes[0].plot(grid, f["slope_ohm_per_m"] * grid * 1e-6
+                     + f["R_parasitic_ohm"], "--", lw=0.9, color=colour)
+    axes[0].axhline(true_parasitic, color="k", ls=":", lw=1.0,
+                    label=f"true $R_D+R_S$ = {true_parasitic:.0f} $\\Omega$")
+    axes[0].set_xlabel("channel length  ($\\mu$m)")
+    axes[0].set_ylabel("$R_{total}$ at $V_{DS}$ = 0.1 V  ($\\Omega$)")
+    axes[0].set_title("(a)  $R_{total}$ is linear in $L$")
+    axes[0].legend(fontsize=7, ncol=2, loc="upper left")
+
+    # (b) Zoom near L -> 0.  Panel (a) spans a factor of ~15 in R, so the
+    # intercept - the actual result - is invisible there.
+    for i, vgs in enumerate(vgs_values):
+        sub = df[df["VGS_V"] == vgs]
+        colour = colours[i % 4]
+        axes[1].plot(sub["L_um"], sub["R_total_ohm"], "o", ms=4, color=colour)
+        f = fit_df[fit_df["VGS_V"] == vgs].iloc[0]
+        grid = np.linspace(0, 1.5, 30)
+        axes[1].plot(grid, f["slope_ohm_per_m"] * grid * 1e-6
+                     + f["R_parasitic_ohm"], "--", lw=0.8, color=colour)
+        axes[1].plot([0.0], [f["R_parasitic_ohm"]], "v", ms=5, color=colour,
+                     clip_on=False)
+    axes[1].axhline(true_parasitic, color="k", ls=":", lw=1.0)
+    axes[1].set_xlim(-0.08, 1.55)
+    axes[1].set_ylim(0, 210)
+    axes[1].set_xlabel("channel length  ($\\mu$m)")
+    axes[1].set_ylabel("$R_{total}$  ($\\Omega$)")
+    axes[1].set_title("(b)  the intercept is $R_D+R_S$")
+    axes[1].annotate(f"{fit_df['R_parasitic_ohm'].mean():.2f} $\\Omega$",
+                     xy=(0.02, fit_df["R_parasitic_ohm"].mean()),
+                     xytext=(0.62, 26), fontsize=7.5, ha="left",
+                     arrowprops=dict(arrowstyle="->", lw=0.8))
+
+    # (c) G_ch = 1/(slope*W) is KP*(V_GS - V_th - V_DS/2): linear in V_GS, so
+    # its slope is KP and its zero crossing is V_th + V_DS/2.
+    g_ch = 1e6 / (fit_df["slope_ohm_per_m"].to_numpy() * w)
+    vgs_arr = fit_df["VGS_V"].to_numpy()
+    g_slope, g_intercept = np.polyfit(vgs_arr, g_ch, 1)
+    vds = 2.0 * (vth_raw - vth_extracted)
+    axes[2].plot(vgs_arr, g_ch, "s-", color=C_FIT, ms=5,
+                 label="$1/(\\mathrm{slope}\\cdot W)$")
+    grid = np.linspace(0, vgs_arr.max(), 20)
+    axes[2].plot(grid, g_slope * grid + g_intercept, "k--", lw=1.0,
+                 label=f"fit: $K_P$ = {g_slope:.1f} $\\mu$A/V$^2$")
+    axes[2].axvline(vth_raw, color=C_MEAS, ls=":", lw=1.1,
+                    label=f"zero at $V_{{th}}+V_{{DS}}/2$ = {vth_raw:.4f} V")
+    axes[2].axvline(vth_extracted, color="k", ls=":", lw=1.1,
+                    label=f"$V_{{th}}$ = {vth_extracted:.4f} V")
+    axes[2].axhline(0.0, color=C_GREY, lw=0.6)
+    axes[2].text(0.97, 0.06,
+                 f"offset $V_{{DS}}/2$ = {vds / 2:.3f} V\n"
+                 f"$V_{{th}}$ = {vth_raw:.4f} - {vds / 2:.3f} "
+                 f"= {vth_extracted:.4f} V",
+                 transform=axes[2].transAxes, ha="right", va="bottom",
+                 fontsize=7, color="0.25")
+    axes[2].set_xlabel("$V_{GS}$  (V)")
+    axes[2].set_ylabel("$G_{ch} = 1/(\\mathrm{slope}\\cdot W)$  ($\\mu$A/V)")
+    axes[2].set_title("(c)  slope gives $K_P$, zero gives $V_{th}$")
+    axes[2].set_xlim(0.2, vgs_arr.max() * 1.02)
+    axes[2].set_ylim(-12, g_ch.max() * 1.12)
+    axes[2].legend(fontsize=6.8, loc="upper left", framealpha=0.9)
+    fig.tight_layout()
+    return _save(fig, outdir, "fig10_length_sweep.png")
